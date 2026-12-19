@@ -4,8 +4,13 @@ const usageSchema = z.object({
   input_tokens: z.number().int().nonnegative(),
   output_tokens: z.number().int().nonnegative(),
   total_tokens: z.number().int().nonnegative(),
-}).refine(u => u.input_tokens + u.output_tokens === u.total_tokens);
+  output_token_details: z.object({ audio_tokens: z.number().int().nonnegative() }).optional(),
+}).refine(u => u.input_tokens + u.output_tokens === u.total_tokens && (u.output_token_details?.audio_tokens ?? 0) <= u.output_tokens);
 export type SpeechUsage = z.infer<typeof usageSchema>;
+export function parseSpeechUsage(value: unknown): SpeechUsage | null {
+  const result = usageSchema.safeParse(value);
+  return result.success ? result.data : null;
+}
 
 // Auditions permit at most two minutes of mono 24 kHz PCM per request.
 // Bound the encoded response as well as the decoded audio; never log event bodies.
@@ -44,8 +49,7 @@ export async function readSpeechStream(response: Response): Promise<{ pcm: Buffe
       chunks.push(Buffer.from(event.audio, 'base64'));
     } else if (event.type === 'speech.audio.done') {
       done = true;
-      const parsed = usageSchema.safeParse(event.usage);
-      usage = parsed.success ? parsed.data : null;
+      usage = parseSpeechUsage(event.usage);
     } else { throw new Error('Unexpected OpenAI speech event'); }
   }
   if (!done || chunks.length === 0) throw new Error('Incomplete OpenAI speech stream; no automatic retry');
