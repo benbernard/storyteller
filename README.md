@@ -123,3 +123,16 @@ The sample's [source and rights notes](samples/maltese-falcon/README.md#source-a
 credit the 1930 text and the new synthetic recordings.
 
 Running a private deployment or preserving an existing Android installation? See [integration contracts and composition](docs/integrations.md).
+
+### Experimental OpenAI scene auditions
+
+Use `gpt-realtime-2.1-mini` in new audition plans. Older model names in saved
+plans resolve to Realtime. The former Fable, Onyx, and Nova voices resolve to
+Ballad, Cedar, and Coral. Marin and Alloy retain their names.
+
+An existing output directory keeps its original audio and charges. Run an old
+plan in a fresh directory to audition it with Realtime. Allow a $0.02
+reservation per turn within the plan's $0.25 total ceiling. This reservation
+guides local scheduling. OpenAI bills actual usage. The default audition
+response records token usage when the provider reports it. Gateway plans
+that explicitly select binary audio leave the local token estimate unknown.

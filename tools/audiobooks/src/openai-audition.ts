@@ -41,7 +41,7 @@ export async function runOpenaiAudition(input: unknown, destination: string, req
   return store.lock(async () => {
     const identity = fingerprint(plan);
     const previous = await store.read<{ identity: string; charges: Charge[] }>('ledger.json');
-    if (previous && previous.identity !== identity) throw new Error('Output directory contains a different audition');
+    if (previous && previous.identity !== identity) throw new Error('Audition plan or model changed. Choose a fresh output directory to preserve earlier audio and charges.');
     const ledger = previous ?? { identity, charges: [] as Charge[] };
     await store.write('plan.json', plan);
     const chunks: Buffer[] = [];
@@ -55,7 +55,7 @@ export async function runOpenaiAudition(input: unknown, destination: string, req
         if (sha(pcm) !== charge.checksum) throw new Error('Cached turn checksum mismatch');
       } else {
         const reservedUsd = RESERVATION;
-        if (!reservationAllowed(ledger.charges, plan.maxReservedUsd, reservedUsd)) throw new Error('Audition reservation ceiling reached');
+        if (!reservationAllowed(ledger.charges, plan.maxReservedUsd, reservedUsd)) throw new Error('Audition reservation ceiling reached. Allow $0.02 per Realtime turn within the plan budget.');
         charge = { turn: index, reservedUsd, status: 'reserved' };
         ledger.charges.push(charge);
         await store.write('ledger.json', ledger); // Durable before any paid call; failures stay reserved.
@@ -94,7 +94,7 @@ export async function runOpenaiAudition(input: unknown, destination: string, req
             await store.write('ledger.json', ledger);
             throw new Error(`OpenAI speech HTTP ${response.status}${typeof code === 'string' && safe.includes(code) ? ` (${code})` : ''}`);
           }
-          charge.requestId = response.headers.get('x-request-id');
+          charge.requestId = response.headers.get('x-ai-response-id') ?? response.headers.get('x-request-id');
           if (plan.streamFormat !== 'audio') {
             const streamed = await readSpeechStream(response);
             pcm = streamed.pcm;
