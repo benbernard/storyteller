@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { openaiAuditionSchema, runOpenaiAudition, reservationAllowed } from './openai-audition.js';
 import { sha } from './store.js';
 import { readSpeechStream } from './openai-speech-stream.js';
-const plan = { model: 'gpt-4o-mini-tts', source: 'Hello.', sourceSha256: sha('Hello.'), maxReservedUsd: 0.25,
+const plan = { model: 'gpt-realtime-2.1-mini', source: 'Hello.', sourceSha256: sha('Hello.'), maxReservedUsd: 0.25,
   turns: [{ role: 'narrator', voice: 'marin', text: 'Hello.', instructions: 'Tell a story.' }] };
 test('OpenAI auditions require complete exact source coverage before spending', () => {
   assert.equal(openaiAuditionSchema.parse(plan).turns[0]?.text, 'Hello.');
@@ -37,13 +37,14 @@ test('failed OpenAI request stays reserved and is never replayed automatically',
   }
 });
 
-test('legacy models reject unavailable voices and unsupported acting instructions', () => {
-  const legacy = { ...plan, model: 'tts-1', turns: [{ role: 'narrator', voice: 'fable', text: 'Hello.' }] };
-  assert.equal(openaiAuditionSchema.parse(legacy).model, 'tts-1');
-  assert.throws(() => openaiAuditionSchema.parse({ ...legacy, turns: [{ ...legacy.turns[0], voice: 'marin' }] }));
-  assert.throws(() => openaiAuditionSchema.parse({ ...legacy, turns: [{ ...legacy.turns[0], instructions: 'Whisper.' }] }));
-  assert.throws(() => openaiAuditionSchema.parse({ ...legacy, model: 'gpt-4o-mini-tts' }));
-  assert.throws(() => openaiAuditionSchema.parse({ ...legacy, streamFormat: 'sse' }));
+test('existing audition plans resolve to Realtime voices without changing the source', () => {
+  for (const [voice, mapped] of [['fable','ballad'],['onyx','cedar'],['nova','coral'],['marin','marin'],['alloy','alloy']]) {
+    const legacy = { ...plan, model: 'tts-1', turns: [{ role: 'narrator', voice, text: 'Hello.' }] };
+    const resolved = openaiAuditionSchema.parse(legacy);
+    assert.equal(resolved.model, 'gpt-realtime-2.1-mini');
+    assert.equal(resolved.turns[0]?.voice, mapped);
+    assert.equal(resolved.turns[0]?.text, 'Hello.');
+  }
 });
 
 function speechEvents(withDone = true) {
@@ -70,7 +71,7 @@ test('speech stream handles split transport chunks, CRLF, and multiline event da
   assert.equal(missingUsage.usage, null);
 });
 
-test('Mini TTS persists reported usage and does not repay on resume', async () => {
+test('Realtime persists reported usage and does not repay on resume', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'openai-stream-'));
   const old = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'test-only';
@@ -78,12 +79,12 @@ test('Mini TTS persists reported usage and does not repay on resume', async () =
   const mock: typeof fetch = async (_url, options) => {
     calls++;
     assert.equal(JSON.parse(options?.body as string).stream_format, 'sse');
-    return new Response(speechEvents(), { headers: { 'content-type': 'text/event-stream' } });
+    return new Response(speechEvents().replace('"total_tokens":300', '"total_tokens":300,"output_token_details":{"audio_tokens":200}'), { headers: { 'content-type': 'text/event-stream' } });
   };
   try {
     const streamed = { ...plan, streamFormat: 'sse' };
     const result = await runOpenaiAudition(streamed, directory, mock);
-    assert.equal(result.estimatedUsageCostUsd, 0.00246);
+    assert.equal(result.estimatedUsageCostUsd, 0.00406);
     assert.equal(result.actualCostUsd, null);
     const resumed = await runOpenaiAudition(streamed, directory, mock);
     assert.deepEqual(resumed.actualTokenUsage, result.actualTokenUsage);
@@ -94,30 +95,30 @@ test('Mini TTS persists reported usage and does not repay on resume', async () =
   }
 });
 
-test('HD reserves its character price before spending and caches successful audio', async () => {
+test('mapped HD auditions reserve the Realtime amount and cache successful audio', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'openai-hd-'));
   const old = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'test-only';
   const text = 'a'.repeat(1000);
-  const legacy = { model: 'tts-1-hd', source: text, sourceSha256: sha(text), maxReservedUsd: 0.03,
+  const legacy = { model: 'tts-1-hd', streamFormat: 'audio', source: text, sourceSha256: sha(text), maxReservedUsd: 0.03,
     turns: [{ role: 'narrator', voice: 'onyx', text }] };
   let calls = 0;
   const mock: typeof fetch = async (_url, options) => {
     calls++;
     const request = JSON.parse(options?.body as string);
-    assert.equal(request.model, 'tts-1-hd');
-    assert.equal(request.voice, 'onyx');
+    assert.equal(request.model, 'gpt-realtime-2.1-mini');
+    assert.equal(request.voice, 'cedar');
     assert.equal('instructions' in request, false);
     const ledger = JSON.parse(await readFile(join(directory, 'ledger.json'), 'utf8'));
-    assert.equal(ledger.charges[0].reservedUsd, 0.03);
+    assert.equal(ledger.charges[0].reservedUsd, 0.02);
     assert.equal(ledger.charges[0].status, 'reserved');
     return new Response(new Uint8Array(48_000), { headers: { 'x-request-id': 'test-request' } });
   };
   try {
-    await assert.rejects(runOpenaiAudition({ ...legacy, maxReservedUsd: 0.02 }, directory, mock), /ceiling/);
+    await assert.rejects(runOpenaiAudition({ ...legacy, maxReservedUsd: 0.01 }, directory, mock), /ceiling/);
     assert.equal(calls, 0);
     const result = await runOpenaiAudition(legacy, directory, mock);
-    assert.equal(result.estimatedCharacterCostUsd, 0.03);
+    assert.equal(result.estimatedCharacterCostUsd, null);
     assert.equal(result.actualCostUsd, null);
     assert.equal(result.duration, 1);
     await runOpenaiAudition(legacy, directory, mock);
